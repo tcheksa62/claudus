@@ -18,6 +18,7 @@
 
         <div id="menu-screen" class="screen active">
             <div class="menu-options">
+<<<<<<< Updated upstream
                 <button class="menu-btn" onclick="startWordOfTheDay()">
                     <span class="menu-btn-num">01</span>
                     <span class="menu-btn-divider"></span>
@@ -26,6 +27,10 @@
                         <span class="menu-btn-sub">Un nouveau mot chaque jour</span>
                     </span>
                     <span class="menu-btn-arrow">→</span>
+=======
+                <button class="menu-btn" onclick="showDailyConfig()">
+                    📅 Mot du Jour
+>>>>>>> Stashed changes
                 </button>
                 <button class="menu-btn" onclick="showSoloConfig()">
                     <span class="menu-btn-num">02</span>
@@ -45,7 +50,36 @@
                     </span>
                     <span class="menu-btn-arrow">→</span>
                 </button>
+                <button class="menu-btn" onclick="showLeaderboardsScreen()">
+                    📊 Classements
+                </button>
             </div>
+        </div>
+
+        <div id="daily-config-screen" class="screen">
+            <h2>Mot du Jour</h2>
+            <div class="config-form">
+                <label for="daily-pseudo">Pseudo:</label>
+                <input type="text" id="daily-pseudo" placeholder="Votre pseudo" maxlength="15">
+
+                <button class="btn-primary" onclick="startWordOfTheDay()">Démarrer</button>
+                <button class="btn-secondary" onclick="showMenu()">Retour</button>
+            </div>
+        </div>
+
+        <div id="leaderboards-screen" class="screen">
+            <h2>📊 Classements</h2>
+            <div class="leaderboard-tabs">
+                <button class="leaderboard-tab active" data-tab="daily" onclick="showLeaderboardTab('daily')">📅 Mot du Jour</button>
+                <button class="leaderboard-tab" data-tab="alltime" onclick="showLeaderboardTab('alltime')">🏆 All-time</button>
+            </div>
+            <div id="daily-leaderboard-tab" class="leaderboard-tab-content">
+                <div id="daily-leaderboard"></div>
+            </div>
+            <div id="alltime-leaderboard-tab" class="leaderboard-tab-content" style="display: none;">
+                <div id="alltime-leaderboard"></div>
+            </div>
+            <button class="btn-secondary btn-back" onclick="showMenu()">← Retour au menu</button>
         </div>
 
         <div id="solo-config-screen" class="screen">

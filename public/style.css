@@ -1298,6 +1298,29 @@ header::after {
   margin-bottom: 26px;
 }
 
+.leaderboard-tabs {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+    margin-bottom: 20px;
+}
+
+.leaderboard-tab {
+    padding: 10px 20px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-input);
+    color: var(--color-text-primary);
+    cursor: pointer;
+    font-size: 1em;
+}
+
+.leaderboard-tab.active {
+    background: var(--color-accent);
+    color: var(--color-bg-input);
+    font-weight: bold;
+}
+
 .leaderboard-container {
   max-width: 560px;
   margin: 0 auto 28px;
@@ -1318,7 +1341,17 @@ header::after {
   text-indent: 0.22em;
 }
 
+<<<<<<< Updated upstream
 #leaderboard { display: flex; flex-direction: column; gap: 9px; }
+=======
+#leaderboard,
+#daily-leaderboard,
+#alltime-leaderboard {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+}
+>>>>>>> Stashed changes
 
 .leaderboard-item {
   display: flex;

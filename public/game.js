@@ -22,6 +22,7 @@ let gameState = {
     wordHistory: [] // Historique des mots complétés en multijoueur
 };
 
+<<<<<<< Updated upstream
 // Initialiser Typo.js avec le dictionnaire français
 async function initTypo() {
     if (typoInstance) return;
@@ -122,6 +123,24 @@ function isValidWord(word) {
 
     console.log(`Validation de "${word}": INVALIDE`);
     return false;
+=======
+function getClientId() {
+    let clientId = localStorage.getItem('claudus_client_id');
+    if (!clientId) {
+        clientId = crypto.randomUUID();
+        localStorage.setItem('claudus_client_id', clientId);
+    }
+    return clientId;
+}
+
+function formatTime(ms) {
+    const minutes = Math.floor(ms / 60000);
+    const seconds = Math.floor((ms % 60000) / 1000);
+    const centiseconds = Math.floor((ms % 1000) / 10);
+    return minutes > 0
+        ? `${minutes}:${seconds.toString().padStart(2, '0')}.${centiseconds.toString().padStart(2, '0')}`
+        : `${seconds}.${centiseconds.toString().padStart(2, '0')}s`;
+>>>>>>> Stashed changes
 }
 
 function showScreen(screenId) {
@@ -192,16 +211,32 @@ function showMessage(message, type = 'info') {
     }, 3000);
 }
 
+function showDailyConfig() {
+    showScreen('daily-config-screen');
+}
+
 async function startWordOfTheDay() {
+    const pseudo = document.getElementById('daily-pseudo').value.trim();
+
+    if (!pseudo) {
+        alert('Veuillez entrer un pseudo');
+        return;
+    }
+
     try {
-        const response = await fetch('/api/word-of-the-day');
+        const response = await fetch('/api/daily/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clientId: getClientId(), pseudo })
+        });
         const data = await response.json();
 
         gameState.mode = 'word-of-the-day';
         gameState.wordLength = data.length;
         gameState.firstLetter = data.firstLetter;
         gameState.word = null;
-        gameState.pseudo = 'Joueur';
+        gameState.pseudo = pseudo;
+        gameState.dailyRunId = data.runId;
 
         initializeGameBoard();
         showScreen('game-screen');
@@ -211,6 +246,21 @@ async function startWordOfTheDay() {
     } catch (error) {
         showMessage('Erreur lors du chargement du mot du jour', 'error');
     }
+}
+
+async function submitDailyCompletion() {
+    if (!gameState.dailyRunId) return;
+    try {
+        await fetch('/api/daily/complete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ runId: gameState.dailyRunId })
+        });
+    } catch (error) {
+        // Non-blocking: leaderboard submission failure shouldn't disrupt the result screen
+        console.error('Failed to submit daily result:', error);
+    }
+    gameState.dailyRunId = null;
 }
 
 function showSoloConfig() {
@@ -305,7 +355,7 @@ function createSession() {
     });
 
     console.log('[CREATE-SESSION] Emitting create-session event...');
-    socket.emit('create-session', { pseudo, wordCount, wordLengthMode });
+    socket.emit('create-session', { pseudo, wordCount, wordLengthMode, clientId: getClientId() });
 }
 
 function joinSession() {
@@ -345,6 +395,7 @@ function joinSession() {
         showScreen('waiting-room-screen');
     });
 
+<<<<<<< Updated upstream
     socket.on('session-joined-waiting', (data) => {
         gameState.sessionId = data.sessionId;
         gameState.config = data.config;
@@ -371,6 +422,9 @@ function joinSession() {
     });
 
     socket.emit('join-session', { sessionId, pseudo });
+=======
+    socket.emit('join-session', { sessionId, pseudo, clientId: getClientId() });
+>>>>>>> Stashed changes
 }
 
 function setupMultiplayerSocketHandlers() {
@@ -534,10 +588,7 @@ function setupMultiplayerSocketHandlers() {
         if (data.eliminated) {
             showMessage(`❌ ${data.pseudo} a été éliminé - Score: ${data.totalScore}`, 'error');
         } else {
-            const minutes = Math.floor(data.completionTime / 60000);
-            const seconds = Math.floor((data.completionTime % 60000) / 1000);
-            const timeStr = minutes > 0 ? `${minutes}min ${seconds}s` : `${seconds}s`;
-            showMessage(`🏆 ${data.pseudo} a terminé! Temps: ${timeStr} - Score: ${data.totalScore}`, 'success');
+            showMessage(`🏆 ${data.pseudo} a terminé! Temps: ${formatTime(data.completionTime)} - Score: ${data.totalScore}`, 'success');
         }
     });
 
@@ -1016,7 +1067,8 @@ async function submitGuess() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     word: gameState.mode === 'word-of-the-day' ? 'DAILY' : gameState.soloSessionId,
-                    guess: guess
+                    guess: guess,
+                    runId: gameState.mode === 'word-of-the-day' ? gameState.dailyRunId : undefined
                 })
             });
 
@@ -1143,6 +1195,9 @@ function showWinScreen() {
             loadNextSoloWord();
         }, 1500);
     } else {
+        if (gameState.mode === 'word-of-the-day') {
+            submitDailyCompletion();
+        }
         showScreen('result-screen');
         document.getElementById('result-title').textContent = '🎉 Félicitations!';
         document.getElementById('result-stats').innerHTML = `
@@ -1161,6 +1216,9 @@ function showLoseScreen() {
         `;
         updateResultButtons();
     } else {
+        if (gameState.mode === 'word-of-the-day') {
+            submitDailyCompletion();
+        }
         showScreen('result-screen');
         document.getElementById('result-title').textContent = '😔 Perdu!';
         document.getElementById('result-stats').innerHTML = `
@@ -1192,7 +1250,8 @@ function quitGame() {
 
 function playAgain() {
     if (gameState.mode === 'word-of-the-day') {
-        startWordOfTheDay();
+        showDailyConfig();
+        document.getElementById('daily-pseudo').value = gameState.pseudo;
     } else if (gameState.mode === 'solo') {
         showSoloConfig();
     } else {
@@ -1260,7 +1319,7 @@ function reconnectToSession(sessionId, pseudo) {
 
     setupMultiplayerSocketHandlers();
 
-    socket.emit('reconnect-to-session', { sessionId, pseudo });
+    socket.emit('reconnect-to-session', { sessionId, pseudo, clientId: getClientId() });
 }
 
 function showPostGameLobby(leaderboard) {
@@ -1299,10 +1358,7 @@ function displayLeaderboard(leaderboard) {
                 statusClass = 'in-progress';
             }
         } else {
-            const minutes = Math.floor(player.completionTime / 60000);
-            const seconds = Math.floor((player.completionTime % 60000) / 1000);
-            const ms = Math.floor((player.completionTime % 1000) / 10);
-            timeStr = minutes > 0 ? `${minutes}:${seconds.toString().padStart(2, '0')}.${ms.toString().padStart(2, '0')}` : `${seconds}.${ms.toString().padStart(2, '0')}s`;
+            timeStr = formatTime(player.completionTime);
             timeDisplay = `<span class="completed">${timeStr}</span>`;
             statusClass = 'completed';
         }
@@ -1482,6 +1538,92 @@ function returnToLobby() {
     gameState.forceStayInLobby = true;
 
     // Request session state from server to get updated player list
-    socket.emit('reconnect-to-session', { sessionId, pseudo });
+    socket.emit('reconnect-to-session', { sessionId, pseudo, clientId: getClientId() });
+}
+
+async function showLeaderboardsScreen() {
+    showScreen('leaderboards-screen');
+    showLeaderboardTab('daily');
+
+    try {
+        const [dailyRes, alltimeRes] = await Promise.all([
+            fetch('/api/leaderboard/daily'),
+            fetch('/api/leaderboard/alltime')
+        ]);
+        const dailyData = await dailyRes.json();
+        const alltimeData = await alltimeRes.json();
+
+        displayDailyLeaderboard(dailyData.entries);
+        displayAlltimeLeaderboard(alltimeData.entries);
+    } catch (error) {
+        showMessage('Erreur lors du chargement des classements', 'error');
+    }
+}
+
+function showLeaderboardTab(tab) {
+    document.querySelectorAll('.leaderboard-tab').forEach(btn => btn.classList.remove('active'));
+    document.querySelector(`.leaderboard-tab[data-tab="${tab}"]`).classList.add('active');
+
+    document.getElementById('daily-leaderboard-tab').style.display = tab === 'daily' ? 'block' : 'none';
+    document.getElementById('alltime-leaderboard-tab').style.display = tab === 'alltime' ? 'block' : 'none';
+}
+
+function rankEmoji(rank) {
+    return rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : `#${rank}`;
+}
+
+function displayDailyLeaderboard(entries) {
+    const container = document.getElementById('daily-leaderboard');
+    container.innerHTML = '';
+
+    if (!entries || entries.length === 0) {
+        container.innerHTML = '<p style="text-align: center; color: #999;">Personne n\'a encore joué aujourd\'hui</p>';
+        return;
+    }
+
+    entries.forEach((entry) => {
+        const item = document.createElement('div');
+        item.className = `leaderboard-item rank-${entry.rank}`;
+
+        const statusClass = entry.found ? 'completed' : 'eliminated';
+        const statusText = entry.found
+            ? `${entry.attempts} essai${entry.attempts > 1 ? 's' : ''} - ${formatTime(entry.completionTimeMs)}`
+            : '❌ Non trouvé';
+
+        item.innerHTML = `
+            <div class="leaderboard-rank rank-${entry.rank}">${rankEmoji(entry.rank)}</div>
+            <div class="leaderboard-info">
+                <div class="leaderboard-name">${entry.pseudo}</div>
+                <div class="leaderboard-time"><span class="${statusClass}">${statusText}</span></div>
+            </div>
+        `;
+
+        container.appendChild(item);
+    });
+}
+
+function displayAlltimeLeaderboard(entries) {
+    const container = document.getElementById('alltime-leaderboard');
+    container.innerHTML = '';
+
+    if (!entries || entries.length === 0) {
+        container.innerHTML = '<p style="text-align: center; color: #999;">Aucune partie multijoueur terminée pour le moment</p>';
+        return;
+    }
+
+    entries.forEach((entry) => {
+        const item = document.createElement('div');
+        item.className = `leaderboard-item rank-${entry.rank}`;
+
+        item.innerHTML = `
+            <div class="leaderboard-rank rank-${entry.rank}">${rankEmoji(entry.rank)}</div>
+            <div class="leaderboard-info">
+                <div class="leaderboard-name">${entry.pseudo}</div>
+                <div class="leaderboard-time"><span class="completed">${entry.totalScore} pts - ${entry.gamesPlayed} partie${entry.gamesPlayed > 1 ? 's' : ''}</span></div>
+            </div>
+        `;
+
+        container.appendChild(item);
+    });
 }
 
