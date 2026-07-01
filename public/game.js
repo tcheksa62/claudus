@@ -1,5 +1,7 @@
 let socket;
 let currentScreen = 'menu';
+let typoInstance = null; // Instance Typo.js pour validation
+
 let gameState = {
     mode: null,
     word: null,
@@ -12,12 +14,115 @@ let gameState = {
     players: [],
     correctLetters: [],
     currentInput: '',
+    cursorPos: 1,
     letterStatus: {},
     gameStarted: false,
     soloScore: 0,
     soloWordLength: 6,
     wordHistory: [] // Historique des mots complétés en multijoueur
 };
+
+// Initialiser Typo.js avec le dictionnaire français
+async function initTypo() {
+    if (typoInstance) return;
+
+    try {
+        console.log('Initialisation de Typo.js...');
+        typoInstance = new Typo('fr_FR', false, false, {
+            dictionaryPath: '/dictionaries',
+            asyncLoad: true
+        });
+
+        // Attendre que les dictionnaires soient chargés
+        await new Promise((resolve) => {
+            const checkLoaded = setInterval(() => {
+                if (typoInstance && typoInstance.dictionary) {
+                    clearInterval(checkLoaded);
+                    console.log('Typo.js initialisé avec le dictionnaire français');
+                    resolve();
+                }
+            }, 100);
+        });
+    } catch (error) {
+        console.error('Erreur lors de l\'initialisation de Typo.js:', error);
+        // En cas d'erreur, on crée une instance permissive
+        typoInstance = { check: () => true };
+    }
+}
+
+// Normaliser un mot en retirant les accents
+function removeAccents(str) {
+    return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+// Générer des variations avec accents français
+function generateAccentVariations(word) {
+    const variations = new Set();
+    variations.add(word); // Mot original
+
+    const accentMap = {
+        'e': ['é', 'è', 'ê', 'ë'],
+        'a': ['à', 'â', 'ä'],
+        'i': ['î', 'ï'],
+        'o': ['ô'],
+        'u': ['ù', 'û', 'ü'],
+        'c': ['ç']
+    };
+
+    // Générer des variations en remplaçant un caractère à la fois
+    for (let i = 0; i < word.length; i++) {
+        const char = word[i];
+        if (accentMap[char]) {
+            for (const accentedChar of accentMap[char]) {
+                const variation = word.substring(0, i) + accentedChar + word.substring(i + 1);
+                variations.add(variation);
+
+                // Pour 'e', essayer aussi des variations multi-accents (pour des mots comme "événement")
+                if (char === 'e') {
+                    for (let j = i + 1; j < word.length; j++) {
+                        if (word[j] === 'e') {
+                            for (const secondAccent of accentMap['e']) {
+                                const doubleVariation = variation.substring(0, j) + secondAccent + variation.substring(j + 1);
+                                variations.add(doubleVariation);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return Array.from(variations);
+}
+
+// Valider un mot avec Typo.js
+function isValidWord(word) {
+    if (!typoInstance || !typoInstance.check) {
+        console.warn('Typo.js non initialisé, validation ignorée');
+        return true;
+    }
+
+    const normalizedWord = word.toLowerCase();
+    const normalizedWordNoAccent = removeAccents(normalizedWord);
+
+    // Essayer d'abord avec la version originale et sans accents
+    if (typoInstance.check(normalizedWord) || typoInstance.check(normalizedWordNoAccent)) {
+        console.log(`Validation de "${word}": VALIDE`);
+        return true;
+    }
+
+    // Générer et tester des variations avec accents français
+    const variations = generateAccentVariations(normalizedWordNoAccent);
+    for (const variation of variations) {
+        if (typoInstance.check(variation)) {
+            console.log(`Validation de "${word}": VALIDE (correspond à: ${variation})`);
+            return true;
+        }
+    }
+
+    console.log(`Validation de "${word}": INVALIDE`);
+    return false;
+}
 
 function showScreen(screenId) {
     document.querySelectorAll('.screen').forEach(screen => {
@@ -240,6 +345,31 @@ function joinSession() {
         showScreen('waiting-room-screen');
     });
 
+    socket.on('session-joined-waiting', (data) => {
+        gameState.sessionId = data.sessionId;
+        gameState.config = data.config;
+        gameState.isAdmin = false;
+        gameState.players = data.players;
+
+        saveSessionToLocalStorage();
+
+        document.getElementById('session-code-display').textContent = data.sessionId;
+        displayGameConfig(data.config);
+        updatePlayersList(data.players);
+        showAdminControls(false);
+
+        // Masquer le bouton de démarrage, afficher un message d'attente
+        const adminControls = document.getElementById('admin-controls');
+        if (adminControls) adminControls.style.display = 'none';
+        const waitingMessage = document.getElementById('waiting-message');
+        if (waitingMessage) {
+            waitingMessage.style.display = 'flex';
+            waitingMessage.querySelector('.waiting-text').textContent = 'Partie en cours… vous rejoindrez la prochaine.';
+        }
+
+        showScreen('waiting-room-screen');
+    });
+
     socket.emit('join-session', { sessionId, pseudo });
 }
 
@@ -319,8 +449,9 @@ function setupMultiplayerSocketHandlers() {
         displayGuess(data.result);
         gameState.guesses.push(data.result);
 
-        // Reset currentInput to current first letter after displaying the guess
-        gameState.currentInput = gameState.firstLetter;
+        // Rebuild currentInput with all confirmed letters for next row
+        gameState.currentInput = buildCurrentInputFromCorrectLetters();
+        resetCursorToFirstEmpty();
 
         if (data.isCorrect) {
             setTimeout(() => showMessage('Mot trouvé! Bien joué!', 'success'), 1000);
@@ -331,7 +462,8 @@ function setupMultiplayerSocketHandlers() {
 
     socket.on('invalid-word', (data) => {
         showMessage(data.message, 'error');
-        gameState.currentInput = gameState.firstLetter;
+        gameState.currentInput = buildCurrentInputFromCorrectLetters();
+        resetCursorToFirstEmpty();
         updateCurrentRowInput();
     });
 
@@ -363,9 +495,7 @@ function setupMultiplayerSocketHandlers() {
         gameState.currentWordNumber = data.wordNumber;
         gameState.totalWords = data.totalWords;
 
-        // IMPORTANT: Reset currentInput to the NEW first letter BEFORE initializing board
-        // This prevents the old first letter from being displayed
-        gameState.currentInput = data.firstLetter;
+        gameState.currentInput = [];
 
         console.log('[NEXT-WORD] Updated gameState - firstLetter:', gameState.firstLetter, 'wordLength:', gameState.wordLength, 'currentInput:', gameState.currentInput);
 
@@ -695,13 +825,33 @@ function startMultiplayerGame() {
     console.log('[START-GAME] Event emitted');
 }
 
+function buildCurrentInputFromCorrectLetters() {
+    const arr = new Array(gameState.wordLength).fill('');
+    for (let i = 0; i < gameState.wordLength; i++) {
+        if (gameState.correctLetters[i]) arr[i] = gameState.correctLetters[i];
+    }
+    return arr;
+}
+
+function resetCursorToFirstEmpty() {
+    for (let i = 1; i < gameState.wordLength; i++) {
+        if (!gameState.currentInput[i]) {
+            gameState.cursorPos = i;
+            return;
+        }
+    }
+    gameState.cursorPos = gameState.wordLength - 1;
+}
+
 function initializeGameBoard() {
     const board = document.getElementById('game-board');
     board.innerHTML = '';
     gameState.guesses = [];
     gameState.correctLetters = new Array(gameState.wordLength).fill('');
     gameState.correctLetters[0] = gameState.firstLetter;
-    gameState.currentInput = gameState.firstLetter;
+    gameState.currentInput = buildCurrentInputFromCorrectLetters();
+    gameState.cursorPos = 1;
+    resetCursorToFirstEmpty();
     gameState.letterStatus = {};
 
     document.getElementById('first-letter').textContent = gameState.wordLength;
@@ -743,8 +893,8 @@ function setupKeyboardClickListeners() {
 function updateCurrentRowInput() {
     const rowIndex = gameState.guesses.length;
     if (rowIndex >= gameState.maxGuesses) return;
-
-    console.log('[UPDATE-CURRENT-ROW] rowIndex:', rowIndex, 'currentInput:', gameState.currentInput, 'firstLetter:', gameState.firstLetter);
+    // Ne pas afficher la ligne suivante si le dernier guess était correct
+    if (rowIndex > 0 && gameState.guesses[rowIndex - 1].every(r => r.status === 'correct')) return;
 
     const row = document.getElementById('game-board').children[rowIndex];
 
@@ -752,13 +902,11 @@ function updateCurrentRowInput() {
         const tile = row.children[i];
         tile.classList.remove('typing', 'correct', 'prefilled');
 
-        if (i < gameState.currentInput.length) {
+        if (gameState.currentInput[i]) {
             tile.textContent = gameState.currentInput[i];
-            if (i === 0) {
-                tile.classList.add('correct', 'prefilled');
-            } else {
-                tile.classList.add('typing');
-            }
+            const isConfirmed = i === 0 || (gameState.correctLetters[i] && gameState.currentInput[i] === gameState.correctLetters[i]);
+            tile.classList.add(isConfirmed ? 'correct' : 'typing');
+            if (isConfirmed) tile.classList.add('prefilled');
         } else {
             tile.textContent = '';
         }
@@ -782,29 +930,22 @@ function handleKeyPress(e) {
         submitGuess();
     } else if (e.key === 'Backspace') {
         e.preventDefault();
-
-        if (gameState.currentInput.length > 0) {
-            let newInput = gameState.currentInput.slice(0, -1);
-
-            if (newInput.length === 0 && gameState.firstLetter) {
-                newInput = gameState.firstLetter;
+        // Supprime la dernière lettre remplie depuis la droite (sauf position 0)
+        for (let i = gameState.wordLength - 1; i >= 1; i--) {
+            if (gameState.currentInput[i]) {
+                gameState.currentInput[i] = '';
+                resetCursorToFirstEmpty();
+                updateCurrentRowInput();
+                break;
             }
-
-            gameState.currentInput = newInput;
-            updateCurrentRowInput();
         }
     } else if (/^[a-zA-Z]$/.test(e.key)) {
         e.preventDefault();
-
-        if (gameState.currentInput.length < gameState.wordLength) {
-            const letter = e.key.toUpperCase();
-            // Skip if typing the first letter and it matches the revealed first letter
-            if (gameState.currentInput.length === 1 &&
-                gameState.currentInput === gameState.firstLetter &&
-                letter === gameState.firstLetter) {
-                return;
+        if (gameState.cursorPos < gameState.wordLength) {
+            gameState.currentInput[gameState.cursorPos] = e.key.toUpperCase();
+            if (gameState.cursorPos < gameState.wordLength - 1) {
+                gameState.cursorPos++;
             }
-            gameState.currentInput += letter;
             updateCurrentRowInput();
         }
     }
@@ -847,10 +988,18 @@ function buildInputWithPrefilled(userInput) {
 }
 
 async function submitGuess() {
-    const guess = gameState.currentInput.toUpperCase();
-
-    if (guess.length !== gameState.wordLength) {
+    if (!Array.isArray(gameState.currentInput) || gameState.currentInput.some(c => !c)) {
         showMessage(`Le mot doit contenir ${gameState.wordLength} lettres`, 'error');
+        return;
+    }
+    const guess = gameState.currentInput.join('').toUpperCase();
+
+    // Validation côté client avec le dictionnaire du navigateur
+    if (!isValidWord(guess)) {
+        showMessage('Mot non trouvé dans le dictionnaire', 'error');
+        gameState.currentInput = buildCurrentInputFromCorrectLetters();
+        resetCursorToFirstEmpty();
+        updateCurrentRowInput();
         return;
     }
 
@@ -882,7 +1031,8 @@ async function submitGuess() {
 
             displayGuess(data.result);
             gameState.guesses.push(data.result);
-            gameState.currentInput = '';
+            gameState.currentInput = buildCurrentInputFromCorrectLetters();
+            resetCursorToFirstEmpty();
 
             const isCorrect = data.result.every(r => r.status === 'correct');
 
@@ -1080,6 +1230,9 @@ function clearSessionFromLocalStorage() {
 }
 
 window.addEventListener('load', () => {
+    // Charger le dictionnaire en background sans bloquer la navigation
+    initTypo();
+
     const urlParams = new URLSearchParams(window.location.search);
     const sessionIdFromUrl = urlParams.get('session');
 

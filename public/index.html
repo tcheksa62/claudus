@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Claudus - Word Game</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,700;1,400;1,600&family=JetBrains+Mono:wght@400;500;700&family=Outfit:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -16,13 +19,31 @@
         <div id="menu-screen" class="screen active">
             <div class="menu-options">
                 <button class="menu-btn" onclick="startWordOfTheDay()">
-                    📅 Mot du Jour
+                    <span class="menu-btn-num">01</span>
+                    <span class="menu-btn-divider"></span>
+                    <span class="menu-btn-content">
+                        <span class="menu-btn-label">Mot du Jour</span>
+                        <span class="menu-btn-sub">Un nouveau mot chaque jour</span>
+                    </span>
+                    <span class="menu-btn-arrow">→</span>
                 </button>
                 <button class="menu-btn" onclick="showSoloConfig()">
-                    🎮 Solo
+                    <span class="menu-btn-num">02</span>
+                    <span class="menu-btn-divider"></span>
+                    <span class="menu-btn-content">
+                        <span class="menu-btn-label">Solo</span>
+                        <span class="menu-btn-sub">Mots aléatoires à la carte</span>
+                    </span>
+                    <span class="menu-btn-arrow">→</span>
                 </button>
                 <button class="menu-btn" onclick="showMultiplayerLobby()">
-                    👥 Multijoueur
+                    <span class="menu-btn-num">03</span>
+                    <span class="menu-btn-divider"></span>
+                    <span class="menu-btn-content">
+                        <span class="menu-btn-label">Multijoueur</span>
+                        <span class="menu-btn-sub">Défiez vos amis en direct</span>
+                    </span>
+                    <span class="menu-btn-arrow">→</span>
                 </button>
             </div>
         </div>
@@ -259,6 +280,7 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
+    <script src="typo.js"></script>
     <script src="game.js"></script>
 </body>
 </html>
