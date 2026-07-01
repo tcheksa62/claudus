@@ -3,6 +3,7 @@ const http = require('http');
 const socketIO = require('socket.io');
 const fs = require('fs');
 const path = require('path');
+const redis = require('./redis');
 
 const app = express();
 const server = http.createServer(app);
@@ -15,8 +16,11 @@ app.use(express.json());
 
 let gameWords = []; // Mots pour le jeu (depuis words-clean.txt)
 let wordOfTheDay = '';
-const multiplayerSessions = new Map();
-const soloSessions = new Map();
+
+// Ephemeral, process-local routing table (socket.id -> sessionId) used only to
+// know which Redis-backed session to clean up on disconnect. Not persisted:
+// on restart, reconnecting clients repopulate it via 'reconnect-to-session'.
+const socketSessions = new Map();
 
 function loadWords() {
   // Load game words from words-clean.txt (mots à deviner)
@@ -35,6 +39,10 @@ function setWordOfTheDay() {
   const index = seed % gameWords.length;
   wordOfTheDay = gameWords[index];
   console.log(`Word of the day set (length: ${wordOfTheDay.length})`);
+}
+
+function todayDateKey() {
+  return new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
 }
 
 function getRandomWord(length = null) {
@@ -88,6 +96,34 @@ function generateSessionId() {
   return Math.random().toString(36).substring(2, 8).toUpperCase();
 }
 
+// Builds the ranked leaderboard for a multiplayer session. Shared by both the
+// "player finished all words" and "player eliminated" code paths, which used
+// to duplicate this logic.
+function buildSessionLeaderboard(session) {
+  return Object.values(session.players).map(p => ({
+    pseudo: p.pseudo,
+    totalScore: p.totalScore,
+    completionTime: p.completionTime,
+    scores: p.scores.map((s, idx) => ({
+      wordNumber: idx + 1,
+      attempts: s ? s.attempts : 0,
+      found: s ? s.found : false,
+      guesses: s ? s.guesses : []
+    }))
+  })).sort((a, b) => {
+    // Time-based ranking: first to finish wins
+    // Players who completed rank higher than eliminated players
+    if (a.completionTime !== null && b.completionTime === null) return -1;
+    if (a.completionTime === null && b.completionTime !== null) return 1;
+    if (a.completionTime === null && b.completionTime === null) {
+      // Both eliminated - sort by score
+      return b.totalScore - a.totalScore;
+    }
+    // Both completed - sort by time (fastest first)
+    return a.completionTime - b.completionTime;
+  });
+}
+
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
@@ -107,19 +143,27 @@ app.get('/api/debug/word-of-the-day', (req, res) => {
   });
 });
 
-app.post('/api/check-word', (req, res) => {
-  const { word, guess } = req.body;
+app.post('/api/check-word', async (req, res) => {
+  const { word, guess, runId } = req.body;
   if (!word || !guess) {
     return res.status(400).json({ error: 'Missing parameters' });
   }
 
   // Determine which word to check against
   let targetWord;
+  let dailyRun = null;
   if (word === 'DAILY') {
     targetWord = wordOfTheDay;
+    if (!runId) {
+      return res.status(400).json({ error: 'Missing runId' });
+    }
+    dailyRun = await redis.getDailyRun(runId);
+    if (!dailyRun) {
+      return res.status(400).json({ error: 'Invalid or expired daily run' });
+    }
   } else {
     // Check if it's a solo session ID
-    const soloSession = soloSessions.get(word);
+    const soloSession = await redis.getSoloSession(word);
     if (soloSession) {
       targetWord = soloSession.word;
     } else {
@@ -134,16 +178,26 @@ app.post('/api/check-word', (req, res) => {
 
   // Validation is done client-side with the browser's dictionary
   const result = checkGuess(targetWord.toUpperCase(), guess.toUpperCase());
+
+  if (dailyRun) {
+    const isCorrect = result.every(r => r.status === 'correct');
+    dailyRun.attempts++;
+    if (isCorrect) {
+      dailyRun.found = true;
+    }
+    await redis.setDailyRun(runId, dailyRun);
+  }
+
   res.json({ valid: true, result });
 });
 
-app.get('/api/random-word', (req, res) => {
+app.get('/api/random-word', async (req, res) => {
   const length = req.query.length ? parseInt(req.query.length) : null;
   const word = getRandomWord(length);
 
   // Generate session ID for solo game
   const sessionId = Math.random().toString(36).substring(2, 10).toUpperCase();
-  soloSessions.set(sessionId, {
+  await redis.setSoloSession(sessionId, {
     word: word,
     createdAt: Date.now()
   });
@@ -155,69 +209,132 @@ app.get('/api/random-word', (req, res) => {
   });
 });
 
+<<<<<<< Updated upstream
 // Serve dictionary for client-side validation
 app.get('/api/dictionary', (req, res) => {
   res.sendFile(path.join(__dirname, 'words-clean.txt'));
+=======
+app.post('/api/daily/start', async (req, res) => {
+  const { clientId, pseudo } = req.body;
+  if (!clientId || !pseudo) {
+    return res.status(400).json({ error: 'Missing clientId or pseudo' });
+  }
+
+  const runId = generateSessionId();
+  await redis.setDailyRun(runId, {
+    clientId,
+    pseudo,
+    date: todayDateKey(),
+    startTime: Date.now(),
+    attempts: 0,
+    found: false
+  });
+
+  res.json({
+    runId,
+    length: wordOfTheDay.length,
+    firstLetter: wordOfTheDay[0]
+  });
+});
+
+app.post('/api/daily/complete', async (req, res) => {
+  const { runId } = req.body;
+  if (!runId) {
+    return res.status(400).json({ error: 'Missing runId' });
+  }
+
+  const dailyRun = await redis.getDailyRun(runId);
+  if (!dailyRun) {
+    return res.status(400).json({ error: 'Invalid or expired daily run' });
+  }
+
+  const completionTimeMs = Date.now() - dailyRun.startTime;
+
+  await redis.submitDailyResult({
+    identityKey: dailyRun.clientId,
+    pseudo: dailyRun.pseudo,
+    date: dailyRun.date,
+    found: dailyRun.found,
+    attempts: dailyRun.attempts,
+    completionTimeMs
+  });
+  await redis.deleteDailyRun(runId);
+
+  res.json({ success: true });
+});
+
+app.get('/api/leaderboard/daily', async (req, res) => {
+  const date = req.query.date || todayDateKey();
+  const entries = await redis.getDailyLeaderboard(date);
+  res.json({ date, entries });
+});
+
+app.get('/api/leaderboard/alltime', async (req, res) => {
+  const limit = req.query.limit ? parseInt(req.query.limit) : 50;
+  const entries = await redis.getAlltimeLeaderboard(limit);
+  res.json({ entries });
+>>>>>>> Stashed changes
 });
 
 io.on('connection', (socket) => {
   console.log('User connected:', socket.id);
 
-  socket.on('reconnect-to-session', ({ sessionId, pseudo }) => {
-    const session = multiplayerSessions.get(sessionId);
+  socket.on('reconnect-to-session', async ({ sessionId, pseudo, clientId }) => {
+    const session = await redis.getSession(sessionId);
 
     if (!session) {
       socket.emit('reconnect-error', { message: 'Session introuvable ou expirée' });
       return;
     }
 
-    let player = Array.from(session.players.values()).find(p => p.pseudo === pseudo);
+    let player = Object.values(session.players).find(p => p.pseudo === pseudo);
     let isNewPlayer = false;
 
     if (!player) {
       // New player joining an existing session
       isNewPlayer = true;
-      session.players.set(socket.id, {
+      session.players[socket.id] = {
         id: socket.id,
         pseudo,
+        clientId,
         scores: [],
         totalScore: 0,
         startTime: session.gameStarted ? Date.now() : null,
         endTime: null,
         completionTime: null,
         currentWordIndex: 0
-      });
-      player = session.players.get(socket.id);
+      };
+      player = session.players[socket.id];
     } else {
       // Existing player reconnecting - update their socket ID while preserving order
       const oldId = player.id;
 
       // Store all players in order
-      const playersArray = Array.from(session.players.entries());
+      const entries = Object.entries(session.players);
 
-      // Clear the map
-      session.players.clear();
-
-      // Re-add players in the same order, updating the reconnecting player's ID
-      for (const [key, p] of playersArray) {
+      // Rebuild in the same order, updating the reconnecting player's key
+      const newPlayers = {};
+      for (const [key, p] of entries) {
         if (key === oldId) {
           player.id = socket.id;
-          session.players.set(socket.id, player);
+          newPlayers[socket.id] = player;
         } else {
-          session.players.set(key, p);
+          newPlayers[key] = p;
         }
       }
+      session.players = newPlayers;
     }
 
     socket.join(sessionId);
+    socketSessions.set(socket.id, sessionId);
 
     // Check if this player is the admin (by pseudo since socket ID changes)
-    const isAdmin = Array.from(session.players.values())[0]?.pseudo === pseudo;
+    const isAdmin = Object.values(session.players)[0]?.pseudo === pseudo;
     if (isAdmin) {
       session.adminId = socket.id;
     }
 
-    const players = Array.from(session.players.values()).map(p => ({
+    const players = Object.values(session.players).map(p => ({
       id: p.id,
       pseudo: p.pseudo,
       totalScore: p.totalScore
@@ -231,6 +348,8 @@ io.on('connection', (socket) => {
       wordNumber: playerWordIndex + 1,
       totalWords: session.words.length
     } : null;
+
+    await redis.setSession(sessionId, session);
 
     // Send reconnection data to the player
     socket.emit('reconnected-to-session', {
@@ -253,7 +372,7 @@ io.on('connection', (socket) => {
     console.log(`${pseudo} ${isNewPlayer ? 'joined' : 'reconnected to'} session ${sessionId}`);
   });
 
-  socket.on('create-session', ({ pseudo, wordCount, wordLengthMode }) => {
+  socket.on('create-session', async ({ pseudo, wordCount, wordLengthMode, clientId }) => {
     const sessionId = generateSessionId();
 
     const config = {
@@ -283,20 +402,25 @@ io.on('connection', (socket) => {
     }
     // ============== TEST MODE - END ==============
 
-    multiplayerSessions.set(sessionId, {
+    const session = {
       id: sessionId,
       words: words,
       currentWordIndex: 0,
       config: config,
       adminId: socket.id,
       adminPseudo: pseudo, // ============== TEST MODE (EASY TO DELETE) ==============
-      players: new Map([[socket.id, { id: socket.id, pseudo, scores: [], totalScore: 0, startTime: null, endTime: null, completionTime: null, currentWordIndex: 0 }]]),
+      players: {
+        [socket.id]: { id: socket.id, pseudo, clientId, scores: [], totalScore: 0, startTime: null, endTime: null, completionTime: null, currentWordIndex: 0 }
+      },
       gameStarted: false,
       gameStartTime: null,
       createdAt: Date.now()
-    });
+    };
+
+    await redis.setSession(sessionId, session);
 
     socket.join(sessionId);
+    socketSessions.set(socket.id, sessionId);
     socket.emit('session-created', {
       sessionId,
       config,
@@ -306,8 +430,8 @@ io.on('connection', (socket) => {
     console.log(`Session ${sessionId} created by ${pseudo} (admin)`);
   });
 
-  socket.on('join-session', ({ sessionId, pseudo }) => {
-    const session = multiplayerSessions.get(sessionId);
+  socket.on('join-session', async ({ sessionId, pseudo, clientId }) => {
+    const session = await redis.getSession(sessionId);
 
     if (!session) {
       socket.emit('error', { message: 'Session not found' });
@@ -316,21 +440,30 @@ io.on('connection', (socket) => {
 
     const isLateJoin = session.gameStarted;
 
-    session.players.set(socket.id, {
+    session.players[socket.id] = {
       id: socket.id,
       pseudo,
+      clientId,
       scores: [],
       totalScore: 0,
       startTime: null,
       endTime: null,
       completionTime: null,
+<<<<<<< Updated upstream
       currentWordIndex: 0,
       waiting: isLateJoin
     });
+=======
+      currentWordIndex: 0
+    };
+
+    await redis.setSession(sessionId, session);
+>>>>>>> Stashed changes
 
     socket.join(sessionId);
+    socketSessions.set(socket.id, sessionId);
 
-    const players = Array.from(session.players.values()).map(p => ({
+    const players = Object.values(session.players).map(p => ({
       id: p.id,
       pseudo: p.pseudo,
       totalScore: p.totalScore,
@@ -359,8 +492,8 @@ io.on('connection', (socket) => {
     console.log(`${pseudo} joined session ${sessionId}${isLateJoin ? ' (waiting - game in progress)' : ''}`);
   });
 
-  socket.on('start-game', ({ sessionId }) => {
-    const session = multiplayerSessions.get(sessionId);
+  socket.on('start-game', async ({ sessionId }) => {
+    const session = await redis.getSession(sessionId);
 
     if (!session || socket.id !== session.adminId) {
       return;
@@ -396,8 +529,13 @@ io.on('connection', (socket) => {
     session.currentWordIndex = 0;
     session.gameStartTime = Date.now();
 
+<<<<<<< Updated upstream
     // Reset and initialize all players (including late joiners who were waiting)
     for (const player of session.players.values()) {
+=======
+    // Reset and initialize all players
+    for (const player of Object.values(session.players)) {
+>>>>>>> Stashed changes
       player.scores = [];
       player.totalScore = 0;
       player.startTime = session.gameStartTime;
@@ -406,6 +544,8 @@ io.on('connection', (socket) => {
       player.currentWordIndex = 0;
       player.waiting = false;
     }
+
+    await redis.setSession(sessionId, session);
 
     const currentWord = session.words[0];
 
@@ -419,11 +559,11 @@ io.on('connection', (socket) => {
     console.log(`Game started in session ${sessionId}`);
   });
 
-  socket.on('typing-update', ({ sessionId, currentInput, wordNumber }) => {
-    const session = multiplayerSessions.get(sessionId);
+  socket.on('typing-update', async ({ sessionId, currentInput, wordNumber }) => {
+    const session = await redis.getSession(sessionId);
     if (!session || !session.gameStarted) return;
 
-    const player = session.players.get(socket.id);
+    const player = session.players[socket.id];
     if (!player) return;
 
     // Get word length for current word
@@ -439,14 +579,14 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('submit-guess', ({ sessionId, guess }) => {
-    const session = multiplayerSessions.get(sessionId);
+  socket.on('submit-guess', async ({ sessionId, guess }) => {
+    const session = await redis.getSession(sessionId);
 
     if (!session || !session.gameStarted) {
       return;
     }
 
-    const player = session.players.get(socket.id);
+    const player = session.players[socket.id];
     if (!player) {
       return;
     }
@@ -500,35 +640,26 @@ io.on('connection', (socket) => {
           totalScore: player.totalScore
         });
 
+        if (player.clientId) {
+          await redis.submitMultiplayerResult({
+            identityKey: player.clientId,
+            pseudo: player.pseudo,
+            scoreDelta: player.totalScore
+          });
+        }
+
         // Generate current leaderboard
-        const leaderboard = Array.from(session.players.values()).map(p => ({
-          pseudo: p.pseudo,
-          totalScore: p.totalScore,
-          completionTime: p.completionTime,
-          scores: p.scores.map((s, idx) => ({
-            wordNumber: idx + 1,
-            attempts: s ? s.attempts : 0,
-            found: s ? s.found : false,
-            guesses: s ? s.guesses : []
-          }))
-        })).sort((a, b) => {
-          // Time-based ranking: first to finish wins
-          // Players who completed rank higher than eliminated players
-          if (a.completionTime !== null && b.completionTime === null) return -1;
-          if (a.completionTime === null && b.completionTime !== null) return 1;
-          if (a.completionTime === null && b.completionTime === null) {
-            // Both eliminated - sort by score
-            return b.totalScore - a.totalScore;
-          }
-          // Both completed - sort by time (fastest first)
-          return a.completionTime - b.completionTime;
-        });
+        const leaderboard = buildSessionLeaderboard(session);
 
         // Send leaderboard to the player who just finished
         socket.emit('player-completed', { leaderboard });
 
         // Check if all players finished
+<<<<<<< Updated upstream
         const allPlayersFinished = Array.from(session.players.values()).filter(p => !p.waiting).every(p => p.endTime !== null);
+=======
+        const allPlayersFinished = Object.values(session.players).every(p => p.endTime !== null);
+>>>>>>> Stashed changes
         if (allPlayersFinished) {
           io.to(sessionId).emit('game-completed', { leaderboard });
           console.log(`Game completed in session ${sessionId}`);
@@ -574,37 +705,29 @@ io.on('connection', (socket) => {
         eliminated: true
       });
 
+      if (player.clientId) {
+        await redis.submitMultiplayerResult({
+          identityKey: player.clientId,
+          pseudo: player.pseudo,
+          scoreDelta: player.totalScore
+        });
+      }
+
       // Generate current leaderboard
-      const leaderboard = Array.from(session.players.values()).map(p => ({
-        pseudo: p.pseudo,
-        totalScore: p.totalScore,
-        completionTime: p.completionTime,
-        scores: p.scores.map((s, idx) => ({
-          wordNumber: idx + 1,
-          attempts: s ? s.attempts : 0,
-          found: s ? s.found : false,
-          guesses: s ? s.guesses : []
-        }))
-      })).sort((a, b) => {
-        // Time-based ranking: first to finish wins
-        if (a.completionTime !== null && b.completionTime === null) return -1;
-        if (a.completionTime === null && b.completionTime !== null) return 1;
-        if (a.completionTime === null && b.completionTime === null) {
-          return b.totalScore - a.totalScore;
-        }
-        return a.completionTime - b.completionTime;
-      });
+      const leaderboard = buildSessionLeaderboard(session);
 
       // Send leaderboard to the player who just failed
       socket.emit('player-completed', { leaderboard });
 
       // Check if all players finished
-      const allPlayersFinished = Array.from(session.players.values()).every(p => p.endTime !== null);
+      const allPlayersFinished = Object.values(session.players).every(p => p.endTime !== null);
       if (allPlayersFinished) {
         io.to(sessionId).emit('game-completed', { leaderboard });
         console.log(`Game completed in session ${sessionId}`);
       }
     }
+
+    await redis.setSession(sessionId, session);
 
     socket.emit('guess-result', {
       result,
@@ -621,7 +744,7 @@ io.on('connection', (socket) => {
       currentWordIndex: player.currentWordIndex
     });
 
-    const playersData = Array.from(session.players.values()).map(p => ({
+    const playersData = Object.values(session.players).map(p => ({
       id: p.id,
       pseudo: p.pseudo,
       totalScore: p.totalScore,
@@ -634,13 +757,13 @@ io.on('connection', (socket) => {
     if (isCorrect) {
       io.to(sessionId).emit('player-won-word', {
         pseudo: player.pseudo,
-        attempts: player.scores[session.currentWordIndex].attempts
+        attempts: player.scores[currentWordIndexBeforeUpdate].attempts
       });
     }
   });
 
-  socket.on('replay-session', ({ sessionId }) => {
-    const session = multiplayerSessions.get(sessionId);
+  socket.on('replay-session', async ({ sessionId }) => {
+    const session = await redis.getSession(sessionId);
 
     if (!session) {
       socket.emit('error', { message: 'Session not found' });
@@ -669,8 +792,13 @@ io.on('connection', (socket) => {
     }
     session.words = words;
 
+<<<<<<< Updated upstream
     // Reset all players (including late joiners who were waiting)
     for (const player of session.players.values()) {
+=======
+    // Reset all players
+    for (const player of Object.values(session.players)) {
+>>>>>>> Stashed changes
       player.scores = [];
       player.totalScore = 0;
       player.startTime = null;
@@ -680,7 +808,9 @@ io.on('connection', (socket) => {
       player.waiting = false;
     }
 
-    const players = Array.from(session.players.values()).map(p => ({
+    await redis.setSession(sessionId, session);
+
+    const players = Object.values(session.players).map(p => ({
       id: p.id,
       pseudo: p.pseudo,
       totalScore: p.totalScore
@@ -696,53 +826,45 @@ io.on('connection', (socket) => {
     console.log(`Session ${sessionId} reset for replay`);
   });
 
-  socket.on('disconnect', () => {
+  socket.on('disconnect', async () => {
     console.log('User disconnected:', socket.id);
 
-    for (const [sessionId, session] of multiplayerSessions.entries()) {
-      if (session.players.has(socket.id)) {
-        const player = session.players.get(socket.id);
-        const wasAdmin = socket.id === session.adminId;
-        session.players.delete(socket.id);
+    const sessionId = socketSessions.get(socket.id);
+    socketSessions.delete(socket.id);
+    if (!sessionId) return;
 
-        if (session.players.size === 0) {
-          multiplayerSessions.delete(sessionId);
-          console.log(`Session ${sessionId} deleted (no players)`);
-        } else {
-          if (wasAdmin) {
-            const newAdminId = Array.from(session.players.keys())[0];
-            session.adminId = newAdminId;
-            io.to(newAdminId).emit('promoted-to-admin');
-            console.log(`New admin in session ${sessionId}: ${newAdminId}`);
-          }
+    const session = await redis.getSession(sessionId);
+    if (!session || !session.players[socket.id]) return;
 
-          const players = Array.from(session.players.values()).map(p => ({
-            id: p.id,
-            pseudo: p.pseudo,
-            totalScore: p.totalScore
-          }));
-          io.to(sessionId).emit('player-left', {
-            pseudo: player.pseudo,
-            players
-          });
-        }
-        break;
+    const player = session.players[socket.id];
+    const wasAdmin = socket.id === session.adminId;
+    delete session.players[socket.id];
+
+    if (Object.keys(session.players).length === 0) {
+      await redis.deleteSession(sessionId);
+      console.log(`Session ${sessionId} deleted (no players)`);
+    } else {
+      if (wasAdmin) {
+        const newAdminId = Object.keys(session.players)[0];
+        session.adminId = newAdminId;
+        io.to(newAdminId).emit('promoted-to-admin');
+        console.log(`New admin in session ${sessionId}: ${newAdminId}`);
       }
+
+      await redis.setSession(sessionId, session);
+
+      const players = Object.values(session.players).map(p => ({
+        id: p.id,
+        pseudo: p.pseudo,
+        totalScore: p.totalScore
+      }));
+      io.to(sessionId).emit('player-left', {
+        pseudo: player.pseudo,
+        players
+      });
     }
   });
 });
-
-setInterval(() => {
-  const now = Date.now();
-  const oneHour = 60 * 60 * 1000;
-
-  for (const [sessionId, session] of multiplayerSessions.entries()) {
-    if (now - session.createdAt > oneHour) {
-      multiplayerSessions.delete(sessionId);
-      console.log(`Session ${sessionId} expired`);
-    }
-  }
-}, 5 * 60 * 1000);
 
 loadWords();
 
