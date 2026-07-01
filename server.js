@@ -209,11 +209,11 @@ app.get('/api/random-word', async (req, res) => {
   });
 });
 
-<<<<<<< Updated upstream
 // Serve dictionary for client-side validation
 app.get('/api/dictionary', (req, res) => {
   res.sendFile(path.join(__dirname, 'words-clean.txt'));
-=======
+});
+
 app.post('/api/daily/start', async (req, res) => {
   const { clientId, pseudo } = req.body;
   if (!clientId || !pseudo) {
@@ -273,7 +273,6 @@ app.get('/api/leaderboard/alltime', async (req, res) => {
   const limit = req.query.limit ? parseInt(req.query.limit) : 50;
   const entries = await redis.getAlltimeLeaderboard(limit);
   res.json({ entries });
->>>>>>> Stashed changes
 });
 
 io.on('connection', (socket) => {
@@ -449,16 +448,11 @@ io.on('connection', (socket) => {
       startTime: null,
       endTime: null,
       completionTime: null,
-<<<<<<< Updated upstream
       currentWordIndex: 0,
       waiting: isLateJoin
-    });
-=======
-      currentWordIndex: 0
     };
 
     await redis.setSession(sessionId, session);
->>>>>>> Stashed changes
 
     socket.join(sessionId);
     socketSessions.set(socket.id, sessionId);
@@ -529,13 +523,8 @@ io.on('connection', (socket) => {
     session.currentWordIndex = 0;
     session.gameStartTime = Date.now();
 
-<<<<<<< Updated upstream
     // Reset and initialize all players (including late joiners who were waiting)
     for (const player of session.players.values()) {
-=======
-    // Reset and initialize all players
-    for (const player of Object.values(session.players)) {
->>>>>>> Stashed changes
       player.scores = [];
       player.totalScore = 0;
       player.startTime = session.gameStartTime;
@@ -655,11 +644,7 @@ io.on('connection', (socket) => {
         socket.emit('player-completed', { leaderboard });
 
         // Check if all players finished
-<<<<<<< Updated upstream
         const allPlayersFinished = Array.from(session.players.values()).filter(p => !p.waiting).every(p => p.endTime !== null);
-=======
-        const allPlayersFinished = Object.values(session.players).every(p => p.endTime !== null);
->>>>>>> Stashed changes
         if (allPlayersFinished) {
           io.to(sessionId).emit('game-completed', { leaderboard });
           console.log(`Game completed in session ${sessionId}`);
@@ -792,13 +777,8 @@ io.on('connection', (socket) => {
     }
     session.words = words;
 
-<<<<<<< Updated upstream
     // Reset all players (including late joiners who were waiting)
     for (const player of session.players.values()) {
-=======
-    // Reset all players
-    for (const player of Object.values(session.players)) {
->>>>>>> Stashed changes
       player.scores = [];
       player.totalScore = 0;
       player.startTime = null;
