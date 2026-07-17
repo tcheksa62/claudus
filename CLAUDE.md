@@ -28,7 +28,7 @@ Server runs on `http://localhost:3000` by default (configurable via PORT env var
 
 ### Backend (`server.js`)
 - Express server with Socket.IO for real-time multiplayer
-- Word dictionary loaded from `words-clean.txt` (uppercase, 6-10 letters only)
+- Word dictionary loaded from `words.txt` (uppercase, 6-10 letters only)
 - Session management via in-memory Maps (expire after 1 hour):
   - `multiplayerSessions`: Multiplayer game state, players, scores
   - `soloSessions`: Solo game words
@@ -59,10 +59,6 @@ Admin pseudo "admin" uses fixed test words (SALADE, TOMATE) for predictable test
 ## Socket Events (Multiplayer)
 
 Key events: `create-session`, `join-session`, `start-game`, `submit-guess`, `game-started`, `guess-result`, `next-word`, `player-finished`, `game-completed`
-
-## Memory
-
-Use **MemPalace** (`/mempalace`) for all persistent memory in this project — not the auto-memory file system. Call `mempalace:mine` to save context and `mempalace:search` to recall it.
 
 ## Docker
 

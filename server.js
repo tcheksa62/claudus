@@ -13,32 +13,33 @@ const PORT = process.env.PORT || 3000;
 app.use(express.static('public'));
 app.use(express.json());
 
-let gameWords = []; // Mots pour le jeu (depuis words-clean.txt)
+let words = [];
 let wordOfTheDay = '';
 const multiplayerSessions = new Map();
 const soloSessions = new Map();
 
 function loadWords() {
-  // Load game words from words-clean.txt (mots à deviner)
-  const gameContent = fs.readFileSync('words-clean.txt', 'utf-8');
-  gameWords = gameContent.split('\n')
+  const content = fs.readFileSync('words.txt', 'utf-8');
+
+  // Load all words, filter only by length (6-10 letters for Tusmo rules)
+  words = content.split('\n')
     .map(w => w.trim().toUpperCase())
     .filter(w => w.length >= 6 && w.length <= 10);
 
-  console.log(`Loaded ${gameWords.length} game words`);
+  console.log(`Loaded ${words.length} words`);
   setWordOfTheDay();
 }
 
 function setWordOfTheDay() {
   const today = new Date().toDateString();
   const seed = today.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
-  const index = seed % gameWords.length;
-  wordOfTheDay = gameWords[index];
+  const index = seed % words.length;
+  wordOfTheDay = words[index];
   console.log(`Word of the day set (length: ${wordOfTheDay.length})`);
 }
 
 function getRandomWord(length = null) {
-  const filteredWords = length ? gameWords.filter(w => w.length === length) : gameWords;
+  const filteredWords = length ? words.filter(w => w.length === length) : words;
   return filteredWords[Math.floor(Math.random() * filteredWords.length)];
 }
 
@@ -132,7 +133,11 @@ app.post('/api/check-word', (req, res) => {
     return res.json({ valid: false, message: `Le mot doit commencer par ${targetWord[0]}` });
   }
 
-  // Validation is done client-side with the browser's dictionary
+  const isValid = words.includes(guess.toUpperCase());
+  if (!isValid) {
+    return res.json({ valid: false, message: 'Mot non trouvé dans le dictionnaire' });
+  }
+
   const result = checkGuess(targetWord.toUpperCase(), guess.toUpperCase());
   res.json({ valid: true, result });
 });
@@ -153,11 +158,6 @@ app.get('/api/random-word', (req, res) => {
     length: word.length,
     firstLetter: word[0]
   });
-});
-
-// Serve dictionary for client-side validation
-app.get('/api/dictionary', (req, res) => {
-  res.sendFile(path.join(__dirname, 'words-clean.txt'));
 });
 
 io.on('connection', (socket) => {
@@ -314,7 +314,10 @@ io.on('connection', (socket) => {
       return;
     }
 
-    const isLateJoin = session.gameStarted;
+    if (session.gameStarted) {
+      socket.emit('error', { message: 'Game already started' });
+      return;
+    }
 
     session.players.set(socket.id, {
       id: socket.id,
@@ -324,8 +327,7 @@ io.on('connection', (socket) => {
       startTime: null,
       endTime: null,
       completionTime: null,
-      currentWordIndex: 0,
-      waiting: isLateJoin
+      currentWordIndex: 0
     });
 
     socket.join(sessionId);
@@ -333,30 +335,20 @@ io.on('connection', (socket) => {
     const players = Array.from(session.players.values()).map(p => ({
       id: p.id,
       pseudo: p.pseudo,
-      totalScore: p.totalScore,
-      waiting: p.waiting || false
+      totalScore: p.totalScore
     }));
 
     const isAdmin = socket.id === session.adminId;
 
-    if (isLateJoin) {
-      socket.emit('session-joined-waiting', {
-        sessionId,
-        config: session.config,
-        players,
-        isAdmin
-      });
-    } else {
-      socket.emit('session-joined', {
-        sessionId,
-        config: session.config,
-        players,
-        isAdmin
-      });
-    }
+    socket.emit('session-joined', {
+      sessionId,
+      config: session.config,
+      players,
+      isAdmin
+    });
 
     io.to(sessionId).emit('player-joined', { pseudo, players });
-    console.log(`${pseudo} joined session ${sessionId}${isLateJoin ? ' (waiting - game in progress)' : ''}`);
+    console.log(`${pseudo} joined session ${sessionId}`);
   });
 
   socket.on('start-game', ({ sessionId }) => {
@@ -396,15 +388,14 @@ io.on('connection', (socket) => {
     session.currentWordIndex = 0;
     session.gameStartTime = Date.now();
 
-    // Reset and initialize all players (including late joiners who were waiting)
+    // Reset and initialize all players
     for (const player of session.players.values()) {
       player.scores = [];
       player.totalScore = 0;
       player.startTime = session.gameStartTime;
       player.endTime = null;
       player.completionTime = null;
-      player.currentWordIndex = 0;
-      player.waiting = false;
+      player.currentWordIndex = 0; // Track each player's current word
     }
 
     const currentWord = session.words[0];
@@ -463,7 +454,10 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // Validation is done client-side with the browser's dictionary
+    if (!words.includes(guessUpper)) {
+      socket.emit('invalid-word', { message: 'Mot non trouvé dans le dictionnaire' });
+      return;
+    }
     const result = checkGuess(currentWord, guessUpper);
     const isCorrect = result.every(r => r.status === 'correct');
 
@@ -528,7 +522,7 @@ io.on('connection', (socket) => {
         socket.emit('player-completed', { leaderboard });
 
         // Check if all players finished
-        const allPlayersFinished = Array.from(session.players.values()).filter(p => !p.waiting).every(p => p.endTime !== null);
+        const allPlayersFinished = Array.from(session.players.values()).every(p => p.endTime !== null);
         if (allPlayersFinished) {
           io.to(sessionId).emit('game-completed', { leaderboard });
           console.log(`Game completed in session ${sessionId}`);
@@ -669,7 +663,7 @@ io.on('connection', (socket) => {
     }
     session.words = words;
 
-    // Reset all players (including late joiners who were waiting)
+    // Reset all players
     for (const player of session.players.values()) {
       player.scores = [];
       player.totalScore = 0;
@@ -677,7 +671,6 @@ io.on('connection', (socket) => {
       player.endTime = null;
       player.completionTime = null;
       player.currentWordIndex = 0;
-      player.waiting = false;
     }
 
     const players = Array.from(session.players.values()).map(p => ({
