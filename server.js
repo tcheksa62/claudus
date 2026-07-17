@@ -14,6 +14,7 @@ app.use(express.static('public'));
 app.use(express.json());
 
 let words = [];
+let allowedWords = new Set();
 let wordOfTheDay = '';
 const multiplayerSessions = new Map();
 const soloSessions = new Map();
@@ -27,6 +28,17 @@ function loadWords() {
     .filter(w => w.length >= 6 && w.length <= 10);
 
   console.log(`Loaded ${words.length} words`);
+
+  const allowedContent = fs.readFileSync('fr_full.txt', 'utf-8');
+
+  // Dictionary used to validate guesses (must accept any real French word, not just target words)
+  allowedWords = new Set(
+    allowedContent.split('\n')
+      .map(w => w.trim().toUpperCase())
+      .filter(w => w.length >= 6 && w.length <= 10)
+  );
+
+  console.log(`Loaded ${allowedWords.size} allowed words`);
   setWordOfTheDay();
 }
 
@@ -133,7 +145,7 @@ app.post('/api/check-word', (req, res) => {
     return res.json({ valid: false, message: `Le mot doit commencer par ${targetWord[0]}` });
   }
 
-  const isValid = words.includes(guess.toUpperCase());
+  const isValid = allowedWords.has(guess.toUpperCase());
   if (!isValid) {
     return res.json({ valid: false, message: 'Mot non trouvé dans le dictionnaire' });
   }
@@ -314,10 +326,7 @@ io.on('connection', (socket) => {
       return;
     }
 
-    if (session.gameStarted) {
-      socket.emit('error', { message: 'Game already started' });
-      return;
-    }
+    const isLateJoin = session.gameStarted;
 
     session.players.set(socket.id, {
       id: socket.id,
@@ -327,7 +336,8 @@ io.on('connection', (socket) => {
       startTime: null,
       endTime: null,
       completionTime: null,
-      currentWordIndex: 0
+      currentWordIndex: 0,
+      waiting: isLateJoin
     });
 
     socket.join(sessionId);
@@ -335,20 +345,30 @@ io.on('connection', (socket) => {
     const players = Array.from(session.players.values()).map(p => ({
       id: p.id,
       pseudo: p.pseudo,
-      totalScore: p.totalScore
+      totalScore: p.totalScore,
+      waiting: p.waiting || false
     }));
 
     const isAdmin = socket.id === session.adminId;
 
-    socket.emit('session-joined', {
-      sessionId,
-      config: session.config,
-      players,
-      isAdmin
-    });
+    if (isLateJoin) {
+      socket.emit('session-joined-waiting', {
+        sessionId,
+        config: session.config,
+        players,
+        isAdmin
+      });
+    } else {
+      socket.emit('session-joined', {
+        sessionId,
+        config: session.config,
+        players,
+        isAdmin
+      });
+    }
 
     io.to(sessionId).emit('player-joined', { pseudo, players });
-    console.log(`${pseudo} joined session ${sessionId}`);
+    console.log(`${pseudo} joined session ${sessionId}${isLateJoin ? ' (waiting - game in progress)' : ''}`);
   });
 
   socket.on('start-game', ({ sessionId }) => {
@@ -388,7 +408,7 @@ io.on('connection', (socket) => {
     session.currentWordIndex = 0;
     session.gameStartTime = Date.now();
 
-    // Reset and initialize all players
+    // Reset and initialize all players (including late joiners who were waiting)
     for (const player of session.players.values()) {
       player.scores = [];
       player.totalScore = 0;
@@ -396,6 +416,7 @@ io.on('connection', (socket) => {
       player.endTime = null;
       player.completionTime = null;
       player.currentWordIndex = 0; // Track each player's current word
+      player.waiting = false;
     }
 
     const currentWord = session.words[0];
@@ -454,7 +475,7 @@ io.on('connection', (socket) => {
       return;
     }
 
-    if (!words.includes(guessUpper)) {
+    if (!allowedWords.has(guessUpper)) {
       socket.emit('invalid-word', { message: 'Mot non trouvé dans le dictionnaire' });
       return;
     }
@@ -522,7 +543,7 @@ io.on('connection', (socket) => {
         socket.emit('player-completed', { leaderboard });
 
         // Check if all players finished
-        const allPlayersFinished = Array.from(session.players.values()).every(p => p.endTime !== null);
+        const allPlayersFinished = Array.from(session.players.values()).filter(p => !p.waiting).every(p => p.endTime !== null);
         if (allPlayersFinished) {
           io.to(sessionId).emit('game-completed', { leaderboard });
           console.log(`Game completed in session ${sessionId}`);
@@ -593,7 +614,7 @@ io.on('connection', (socket) => {
       socket.emit('player-completed', { leaderboard });
 
       // Check if all players finished
-      const allPlayersFinished = Array.from(session.players.values()).every(p => p.endTime !== null);
+      const allPlayersFinished = Array.from(session.players.values()).filter(p => !p.waiting).every(p => p.endTime !== null);
       if (allPlayersFinished) {
         io.to(sessionId).emit('game-completed', { leaderboard });
         console.log(`Game completed in session ${sessionId}`);
@@ -663,7 +684,7 @@ io.on('connection', (socket) => {
     }
     session.words = words;
 
-    // Reset all players
+    // Reset all players (including late joiners who were waiting)
     for (const player of session.players.values()) {
       player.scores = [];
       player.totalScore = 0;
@@ -671,6 +692,7 @@ io.on('connection', (socket) => {
       player.endTime = null;
       player.completionTime = null;
       player.currentWordIndex = 0;
+      player.waiting = false;
     }
 
     const players = Array.from(session.players.values()).map(p => ({

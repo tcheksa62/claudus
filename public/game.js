@@ -240,6 +240,30 @@ function joinSession() {
         showScreen('waiting-room-screen');
     });
 
+    socket.on('session-joined-waiting', (data) => {
+        gameState.sessionId = data.sessionId;
+        gameState.config = data.config;
+        gameState.isAdmin = false;
+        gameState.players = data.players;
+
+        saveSessionToLocalStorage();
+
+        document.getElementById('session-code-display').textContent = data.sessionId;
+        displayGameConfig(data.config);
+        updatePlayersList(data.players);
+        showAdminControls(false);
+
+        const adminControls = document.getElementById('admin-controls');
+        if (adminControls) adminControls.style.display = 'none';
+        const waitingMessage = document.getElementById('waiting-message');
+        if (waitingMessage) {
+            waitingMessage.style.display = 'block';
+            waitingMessage.querySelector('.waiting-text').textContent = 'Partie en cours… vous rejoindrez la prochaine.';
+        }
+
+        showScreen('waiting-room-screen');
+    });
+
     socket.emit('join-session', { sessionId, pseudo });
 }
 
